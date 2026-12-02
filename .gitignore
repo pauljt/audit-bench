@@ -1,0 +1,4 @@
+vendor/
+work/
+runs/
+__pycache__/
