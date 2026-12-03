@@ -6,6 +6,9 @@ from .tasks import ROOT
 
 def main():
     rows = [json.loads(p.read_text()) for p in (ROOT / "runs").rglob("result.json")]
+    bad = [r for r in rows if not r.get("valid")]
+    rows = [r for r in rows if r.get("valid")]
+    print(f"{len(bad)} invalid cells excluded (re-run them before comparing arms)")
     by = defaultdict(list)
     for r in rows:
         by[(r["arm"], r["variant"])].append(r)

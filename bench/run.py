@@ -24,7 +24,9 @@ def extract_findings(text: str):
 def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout):
     out = RUNS / arm.name / variant / task.slug / f"seed{seed}"
     if (out / "result.json").exists():
-        return json.loads((out / "result.json").read_text())
+        cached = json.loads((out / "result.json").read_text())
+        if cached.get("valid"):
+            return cached  # invalid cells (rate limit, crash, no output) are re-run
     out.mkdir(parents=True, exist_ok=True)
     repo = checkout(task, variant)
     prep = arm.prepare(repo) if arm.prepare else {}
@@ -63,7 +65,12 @@ def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout)
     # On budget exhaustion there is no clean result text; fall back to the last message.
     findings, parsed = extract_findings(final.get("result") or last_text)
     u = final.get("usage", {})
+    # A cell only counts if the agent really ran and produced parseable output. Rate-limit
+    # or error text must never be scored as "found nothing".
+    valid = bool(parsed and (u.get("output_tokens") or 0) > 0 and not final.get("is_error")
+                 or (parsed and final.get("subtype") == "error_max_budget_usd"))
     res = {
+        "valid": valid,
         "task": task.slug, "cwe": task.cwe, "arm": arm.name, "variant": variant, "seed": seed,
         "model": model, "budget_usd": budget_usd, "exit_code": rc,
         "stop": final.get("subtype"), "parsed_output": parsed,
@@ -104,7 +111,7 @@ def main():
                                  a.max_findings, a.timeout)
                     s, t = r["score"], r["tokens"]
                     print(f"{arm_name:9} {variant:5} s{seed} {slug[:48]:48} "
-                          f"method_hit={s['method_hit']} file_hit={s['file_hit']} "
+                          f"valid={r['valid']} method_hit={s['method_hit']} file_hit={s['file_hit']} "
                           f"n={s['n_findings']} out_tok={t['output']} ${r['cost_usd']} stop={r['stop']}")
 
 
