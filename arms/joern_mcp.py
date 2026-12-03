@@ -6,7 +6,7 @@ Joern boots in the background; the first query waits for it.
 import atexit, json, os, re, signal, socket, tempfile, subprocess, sys, threading, time, urllib.request
 from mcp.server.fastmcp import FastMCP
 
-CPG, JOERN = sys.argv[1], sys.argv[2]
+CPG, JOERN = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 MAX_CHARS = 20000
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 mcp = FastMCP("joern")
@@ -62,7 +62,15 @@ def _cleanup(*_):
 
 atexit.register(_cleanup)
 signal.signal(signal.SIGTERM, _cleanup)
-threading.Thread(target=_boot, daemon=True).start()
+def _boot_safe():
+    try:
+        _boot()
+    except Exception as e:  # a failed boot must surface as a tool error, not a hang
+        _state["error"] = f"Joern boot failed: {e}"
+    _state["ready"] = True
+
+
+threading.Thread(target=_boot_safe, daemon=True).start()
 
 
 @mcp.tool()
