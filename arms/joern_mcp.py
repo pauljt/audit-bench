@@ -3,7 +3,7 @@
   python arms/joern_mcp.py <cpg.bin> <joern-cli-dir>
 Joern boots in the background; the first query waits for it.
 """
-import atexit, json, os, re, signal, socket, subprocess, sys, threading, time, urllib.request
+import atexit, json, os, re, signal, socket, tempfile, subprocess, sys, threading, time, urllib.request
 from mcp.server.fastmcp import FastMCP
 
 CPG, JOERN = sys.argv[1], sys.argv[2]
@@ -32,6 +32,7 @@ def _boot():
     proc = subprocess.Popen([f"{JOERN}/joern", "--server", "--server-host", "127.0.0.1",
                              "--server-port", str(PORT)], stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env,
+                            cwd=tempfile.mkdtemp(prefix="joern-ws-"),  # keep Joern's workspace out of the audited repo
                             start_new_session=True)  # own process group: joern is a wrapper script
     _state["pgid"] = proc.pid
     for _ in range(150):
