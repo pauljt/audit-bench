@@ -3,28 +3,40 @@
 An arm = built-in tools + optional MCP servers + optional pre-computed context + an
 optional `prepare(repo) -> dict` step whose cost is recorded separately (graph build).
 """
-import os, subprocess, time
+import os, signal, subprocess, time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 JOERN = ROOT / "work" / "tools" / "joern-cli"
+JOERN_HEAP, BUILD_TIMEOUT_S = "-Xmx10g", 3600  # fixed index recipe limits, same for every task
 
 
 def build_joern_cpg(repo: Path) -> dict:
     """Generic recipe, identical for every task: javasrc frontend + default overlays.
     The CPG lives outside the repo so grep/glob cannot see it."""
-    cpg = ROOT / "work" / "cpg" / repo.parent.name / (repo.name + ".bin")
+    cpg = ROOT / "work" / "cpg" / (repo.parent.name + ".bin")  # opaque id, see tasks.cell_id
     meta = cpg.with_suffix(".json")
     if not meta.exists():
         cpg.parent.mkdir(parents=True, exist_ok=True)
         t0 = time.time()
-        p = subprocess.run([str(JOERN / "joern-parse"), str(repo), "--language", "javasrc",
-                            "-o", str(cpg)], capture_output=True, text=True,
-                           env={**os.environ, "JAVA_OPTS": "-Xmx10g"})
-        if p.returncode or not cpg.exists():
-            raise RuntimeError("joern-parse failed: " + (p.stdout + p.stderr)[-800:])
+        # Own process group: joern-parse is a shell wrapper, and on a timeout the JVM behind
+        # it must die too, not linger holding its heap.
+        proc = subprocess.Popen([str(JOERN / "joern-parse"), str(repo), "--language", "javasrc",
+                                 "-o", str(cpg)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, env={**os.environ, "JAVA_OPTS": JOERN_HEAP},
+                                start_new_session=True)
+        try:
+            log, _ = proc.communicate(timeout=BUILD_TIMEOUT_S)
+            err = log[-800:] if proc.returncode or not cpg.exists() else None
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            err = f"timed out after {BUILD_TIMEOUT_S}s"
+        if err:
+            cpg.unlink(missing_ok=True)
+            raise RuntimeError(f"joern-parse failed after {round(time.time() - t0)}s: {err}")
         import json
         meta.write_text(json.dumps({"seconds": round(time.time() - t0, 1),
                                     "bytes": cpg.stat().st_size}))
@@ -54,6 +66,10 @@ ARMS = {a.name: a for a in [
         prepare=build_joern_cpg,
         prompt_addendum="A Joern code property graph of this repo (call graph, type hierarchy, "
         "data flow) is pre-built. Query it with the mcp__joern__cpgql tool alongside Read/Grep/Glob."),
+    # Same tool and graph as "joern"; only the guidance differs (optional vs graph-first).
+    Arm("joern-guided", mcp_config="arms/joern.mcp.json", mcp_allowed=["mcp__joern__cpgql"],
+        prepare=build_joern_cpg,
+        prompt_addendum=(ROOT / "prompts" / "joern_guided.md").read_text()),
     Arm("trailmark", mcp_config="arms/trailmark.mcp.json", mcp_allowed=["mcp__trailmark"], ready=False,
         prompt_addendum="A Trailmark code graph of this repo is pre-built; query it with the trailmark tools."),
     Arm("map", ready=False,

@@ -15,7 +15,7 @@ def main():
     for r in rows:
         by[(r["arm"], r["variant"])].append(r)
     m = lambda xs: st.mean([x or 0 for x in xs]) if xs else float("nan")
-    print(f"{'arm':10}{'variant':8}{'cells':>6}{'tasks':>6}{'judged':>8}{'loc_hit':>8}"
+    print(f"{'arm':14}{'variant':8}{'cells':>6}{'tasks':>6}{'judged':>8}{'loc_hit':>8}"
           f"{'findings':>9}{'$/cell':>8}{'$1st_hit':>9}{'out_tok':>9}{'in_tok':>10}"
           f"{'turns':>7}{'build_s':>8}  tool calls / cell")
     for (arm, var), rs in sorted(by.items()):
@@ -27,7 +27,7 @@ def main():
         for r in rs:
             for k, v in r["tool_calls"].items():
                 calls[k.replace("mcp__", "")] += v / len(rs)
-        print(f"{arm:10}{var:8}{len(rs):6}{len({r['task'] for r in rs}):6}"
+        print(f"{arm:14}{var:8}{len(rs):6}{len({r['task'] for r in rs}):6}"
               f"{m(jd):8.2f}{m([r['score']['file_hit'] for r in rs]):8.2f}"
               f"{m([r['score']['n_findings'] for r in rs]):9.1f}{m([r['cost_usd'] for r in rs]):8.2f}"
               f"{m(first):9.2f}{m([r['tokens']['output'] for r in rs]):9.0f}{m(tot_in):10.0f}"

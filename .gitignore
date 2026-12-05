@@ -3,3 +3,5 @@ work/
 runs/
 __pycache__/
 workspace/
+.venv/
+runs-*/

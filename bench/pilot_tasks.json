@@ -1,0 +1,135 @@
+{
+ "rule": "Choose the pilot tasks by a fixed rule, before any pilot cell is run.\n\n  python -m bench.select_pilot        # writes bench/pilot_tasks.json\n\nPool: tasks with ground truth, whose \"fixed\" checkout provably contains the whole fix\n(single fix commit, or the last listed commit descends from all the others).\nRule: one task per repository (the first slug alphabetically); per CWE class, sort by the\nrepository's Java bytes (GitHub languages API, a proxy known before checkout) descending\nand take picks evenly spaced over the largest 70%, always including the largest.\n\nAdditional filter: only tasks the no-tools control (bench/control.py, 3 tries) never solved; see bench/control_summary.json.",
+ "quota": {
+  "CWE-022": 5,
+  "CWE-079": 4,
+  "CWE-094": 3,
+  "CWE-078": 3
+ },
+ "top_share": 0.7,
+ "pool_size": 38,
+ "tasks": [
+  {
+   "slug": "apache__camel_CVE-2019-0194_2.21.4",
+   "repo": "apache/camel",
+   "cwe": "CWE-022",
+   "java_bytes_head": 218026247
+  },
+  {
+   "slug": "asf__james-project_CVE-2022-22931_3.6.0",
+   "repo": "apache/james-project",
+   "cwe": "CWE-022",
+   "java_bytes_head": 35210271
+  },
+  {
+   "slug": "Graylog2__graylog2-server_CVE-2023-41044_5.1.2",
+   "repo": "Graylog2/graylog2-server",
+   "cwe": "CWE-022",
+   "java_bytes_head": 29768160
+  },
+  {
+   "slug": "apache__rocketmq_CVE-2019-17572_4.6.0",
+   "repo": "apache/rocketmq",
+   "cwe": "CWE-022",
+   "java_bytes_head": 17406922
+  },
+  {
+   "slug": "apache__dolphinscheduler_CVE-2022-26884_2.0.5",
+   "repo": "apache/dolphinscheduler",
+   "cwe": "CWE-022",
+   "java_bytes_head": 11342879
+  },
+  {
+   "slug": "nahsra__antisamy_CVE-2016-10006_1.5.3",
+   "repo": "nahsra/antisamy",
+   "cwe": "CWE-079",
+   "java_bytes_head": 475369
+  },
+  {
+   "slug": "apache__jspwiki_CVE-2019-10076_2.11.0.M3",
+   "repo": "apache/jspwiki",
+   "cwe": "CWE-079",
+   "java_bytes_head": 5616619
+  },
+  {
+   "slug": "xwiki__xwiki-rendering_CVE-2023-32070_14.5",
+   "repo": "xwiki/xwiki-rendering",
+   "cwe": "CWE-079",
+   "java_bytes_head": 3571457
+  },
+  {
+   "slug": "xuxueli__xxl-job_CVE-2020-29204_2.2.0",
+   "repo": "xuxueli/xxl-job",
+   "cwe": "CWE-079",
+   "java_bytes_head": 1066201
+  },
+  {
+   "slug": "ff4j__ff4j_CVE-2022-44262_1.8.13",
+   "repo": "ff4j/ff4j",
+   "cwe": "CWE-094",
+   "java_bytes_head": 2845994
+  },
+  {
+   "slug": "SpringSource__spring-security-oauth_CVE-2018-1260_2.3.2.RELEASE",
+   "repo": "spring-attic/spring-security-oauth",
+   "cwe": "CWE-094",
+   "java_bytes_head": 2620501
+  },
+  {
+   "slug": "codecentric__spring-boot-admin_CVE-2022-46166_2.6.9",
+   "repo": "codecentric/spring-boot-admin",
+   "cwe": "CWE-094",
+   "java_bytes_head": 1639299
+  },
+  {
+   "slug": "apache__nifi_CVE-2022-33140_1.16.2",
+   "repo": "apache/nifi",
+   "cwe": "CWE-078",
+   "java_bytes_head": 63424319
+  },
+  {
+   "slug": "jenkinsci__workflow-cps-plugin_CVE-2022-25173_2646.v6ed3b5b01ff1",
+   "repo": "jenkinsci/workflow-cps-plugin",
+   "cwe": "CWE-078",
+   "java_bytes_head": 1708624
+  },
+  {
+   "slug": "jenkinsci__script-security-plugin_CVE-2023-24422_1228.vd93135a_2fb_25",
+   "repo": "jenkinsci/script-security-plugin",
+   "cwe": "CWE-078",
+   "java_bytes_head": 643096
+  }
+ ],
+ "substitutions": [
+  {
+   "dropped": "aws__aws-sdk-java_CVE-2022-31159_1.12.260",
+   "reason": "Joern graph build timed out (60 min, 10 GB heap; 735 MB / 110,613 Java files at the vulnerable commit)",
+   "replacement": "apache__camel_CVE-2019-0194_2.21.4",
+   "rule": "next unused task down in the same class by size"
+  },
+  {
+   "dropped": "payara__Payara_CVE-2022-37422_5.2022.2",
+   "reason": "Joern graph build crashed (data-flow pass)",
+   "replacement": "wildfly__wildfly_CVE-2018-1047_11.0.0.Final",
+   "rule": "next unused task down in the same class by size"
+  },
+  {
+   "dropped": "keycloak__keycloak_CVE-2014-3656_1.0.5.Final",
+   "reason": "Joern graph build crashed (data-flow pass)",
+   "replacement": "nahsra__antisamy_CVE-2016-10006_1.5.3",
+   "rule": "next unused task down in the same class by size"
+  },
+  {
+   "dropped": "apache__activemq_CVE-2014-3576_5.10.1",
+   "reason": "Joern graph build crashed (data-flow pass)",
+   "replacement": "jenkinsci__workflow-cps-plugin_CVE-2022-25173_2646.v6ed3b5b01ff1",
+   "rule": "next unused task down in the same class by size"
+  },
+  {
+   "dropped": "wildfly__wildfly_CVE-2018-1047_11.0.0.Final",
+   "reason": "Joern graph build crashed (data-flow pass)",
+   "replacement": "asf__james-project_CVE-2022-22931_3.6.0",
+   "rule": "next unused task down in the same class by size"
+  }
+ ]
+}

@@ -6,13 +6,22 @@ detection can be plotted against spend.
 
   python -m bench.run --tasks perwendel__spark_CVE-2018-9159_2.7.1 --arms grep joern
 """
-import argparse, json, re, subprocess, time
+import argparse, json, os, re, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from .tasks import ROOT, load_tasks, checkout, repo_stats
 from .arms import ARMS
 from .score import score_run
 
 RUNS = ROOT / "runs"
+
+
+def clean_env():
+    """Environment for a cell: drop CLAUDE*/CLAUDECODE variables inherited from a parent
+    Claude Code session (effort level, child-session flags), so a cell behaves the same
+    whether the harness is started from a terminal or from inside another session."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+
 TOK = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
 
@@ -26,15 +35,64 @@ def extract_findings(text: str):
     return [], False
 
 
+SLICE_BYTES = 150_000  # Java source assigned per continuation round
+
+
+def package_slices(repo: Path):
+    """Deterministic coverage plan, identical for every arm: non-test Java packages
+    (directories), largest first, grouped into slices of about SLICE_BYTES. Each
+    continuation round is assigned the next slice, so "keep auditing" always names code
+    to look at instead of leaving the agent to decide it is done."""
+    size, count = {}, {}
+    for f in repo.rglob("*.java"):
+        rel = f.relative_to(repo).as_posix()
+        if not f.is_file() or "/test/" in "/" + rel or "/tests/" in "/" + rel:
+            continue
+        d = rel.rsplit("/", 1)[0] if "/" in rel else "."
+        size[d] = size.get(d, 0) + f.stat().st_size
+        count[d] = count.get(d, 0) + 1
+    slices, cur, cur_bytes = [], [], 0
+    for d in sorted(size, key=lambda d: (-size[d], d)):
+        cur.append((d, count[d])); cur_bytes += size[d]
+        if cur_bytes >= SLICE_BYTES:
+            slices.append(cur); cur, cur_bytes = [], 0
+    if cur:
+        slices.append(cur)
+    return slices
+
+
+def assignment(slices, i):
+    if i < len(slices):
+        lines = "\n".join(f"- {d}/ ({n} files)" for d, n in slices[i])
+        return ("Audit these packages next (slice %d of %d of the repository's non-test Java "
+                "code):\n%s" % (i + 1, len(slices), lines))
+    return ("Every package has now been assigned once. Make a second, deeper pass: pick the "
+            "entry points and dangerous operations you have examined least and trace them "
+            "end to end.")
+
+
+LIMIT_WAIT_S, LIMIT_MAX_WAITS = 900, 96  # poll every 15 min, give up after 24 h
+
+
+def rate_limited(final):
+    """A usage/rate limit, as opposed to any other API error. Limits are waited out."""
+    return bool(final.get("is_error")) and (
+        final.get("api_error_status") in (429, 529)
+        or re.search(r"usage limit|rate.?limit|limit reached|overloaded", str(final.get("result")), re.I))
+
+
 def one_round(cmd, repo, log, errlog, timeout):
-    """Run one CLI invocation; return (result_event, tool_calls, last_text, tool_result_chars)."""
+    """Run one CLI invocation; return (result_event, tool_calls, last_text,
+    tool_result_chars, mcp_ok, escapes). `escapes` lists file-tool calls that reached
+    outside the audited repo (where the other variant and the advisories live)."""
     with open(log, "w") as tf, open(errlog, "w") as ef:
         try:
-            subprocess.run(cmd, cwd=repo, stdout=tf, stderr=ef, timeout=timeout)
+            subprocess.run(cmd, cwd=repo, stdout=tf, stderr=ef, timeout=timeout,
+                           stdin=subprocess.DEVNULL, env=clean_env())
         except subprocess.TimeoutExpired:
             pass
     final, calls, last_text, result_chars, names = {}, {}, "", {}, {}
-    mcp_ok = True
+    mcp_ok, escapes = True, []
     for line in open(log):
         try:
             ev = json.loads(line)
@@ -48,6 +106,22 @@ def one_round(cmd, repo, log, errlog, timeout):
             for c in ev.get("message", {}).get("content", []):
                 if c.get("type") == "tool_use":
                     calls[c["name"]] = calls.get(c["name"], 0) + 1
+                    for key in ("file_path", "path", "pattern"):
+                        v = str((c.get("input") or {}).get(key) or "")
+                        # Judge the normalised target: a path that uses ".." but stays
+                        # inside the repo is fine, as is the CLI's own spill file for
+                        # an oversized tool result.
+                        if not (v.startswith("/") or ".." in v.split("/")):
+                            continue
+                        p = os.path.normpath(os.path.join(str(repo), v))
+                        inside = p == str(repo) or p.startswith(str(repo) + "/")
+                        spill = "/.claude/projects/" in p and "/tool-results/" in p
+                        # Only the benchmark's own tree holds answers (the other
+                        # variant, advisories, earlier runs); a look at ~/.m2 for a
+                        # dependency is not a leak.
+                        leak = p == str(ROOT) or p.startswith(str(ROOT) + "/")
+                        if leak and not (inside or spill):
+                            escapes.append(f"{c['name']}:{v[:200]}")
                     names[c["id"]] = c["name"]
                 elif c.get("type") == "text":
                     last_text = c["text"]
@@ -57,7 +131,7 @@ def one_round(cmd, repo, log, errlog, timeout):
                 if isinstance(c, dict) and c.get("type") == "tool_result":
                     n = names.get(c.get("tool_use_id"), "?")
                     result_chars[n] = result_chars.get(n, 0) + len(json.dumps(c.get("content")))
-    return final, calls, last_text, result_chars, mcp_ok
+    return final, calls, last_text, result_chars, mcp_ok, escapes
 
 
 def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout, max_rounds):
@@ -72,35 +146,46 @@ def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout,
     prompt = (ROOT / "prompts/audit.md").read_text().format(max_findings=max_findings)
     if arm.prompt_addendum:
         prompt += "\n" + arm.prompt_addendum + "\n"
-    cont = (ROOT / "prompts/continue.md").read_text()
+    cont_tpl = (ROOT / "prompts/continue.md").read_text()
+    slices, n_cont = package_slices(repo), 0
     base = ["--output-format", "stream-json", "--verbose", "--model", model,
             "--tools", ",".join(arm.tools), "--strict-mcp-config", "--setting-sources", ""]
     if arm.mcp_config:
         cfg = out / "mcp.json"
         cfg.write_text((ROOT / arm.mcp_config).read_text().replace("{repo}", str(repo))
-                       .replace("{root}", str(ROOT)).replace("{cpg}", prep.get("cpg", "")))
+                       .replace("{root}", str(ROOT)).replace("{python}", sys.executable).replace("{cpg}", prep.get("cpg", "")))
         base += ["--mcp-config", str(cfg), "--allowedTools", ",".join(arm.mcp_allowed)]
 
     t0 = time.time()
     spent, turns, tokens, calls, chars = 0.0, 0, dict.fromkeys(TOK, 0), {}, {}
     findings, rounds, session, any_error, stop = [], [], None, False, None
-    for rnd in range(1, max_rounds + 1):
+    waits = 0
+    for rnd in range(1, max_rounds + LIMIT_MAX_WAITS + 1):
         remaining = budget_usd - spent
-        if remaining < 0.15 * budget_usd:
+        if remaining < 0.15 * budget_usd or len([r for r in rounds if r["stop"] != "rate_limited"]) >= max_rounds:
             break
-        cmd = ["claude", "-p", prompt if rnd == 1 else cont, *base,
+        cont = cont_tpl.replace("{assignment}", assignment(slices, n_cont))
+        cmd = ["claude", "-p", cont if session else prompt, *base,
                "--max-budget-usd", f"{remaining:.2f}"]
         if session:
             cmd += ["--resume", session]
-        final, c, last_text, rc, mcp_ok = one_round(cmd, repo, out / f"round{rnd}.jsonl",
+        final, c, last_text, rc, mcp_ok, esc = one_round(cmd, repo, out / f"round{rnd}.jsonl",
                                             out / f"round{rnd}.stderr", timeout)
+        if esc:  # looked outside the repo: could have seen the answer, so not a fair run
+            any_error, stop = True, "escaped_repo"
+            rounds.append({"round": rnd, "stop": stop, "parsed": False, "escapes": esc[:20]})
+            break
         if arm.mcp_config and not mcp_ok:
             any_error = True  # the arm's tool never connected: this is not a run of that arm
             rounds.append({"round": rnd, "stop": "mcp_not_connected", "parsed": False})
             break
         stop = final.get("subtype")
-        session = final.get("session_id") or session
-        spent += final.get("total_cost_usd") or 0
+        limited = rate_limited(final)
+        if (final.get("usage", {}).get("output_tokens") or 0) > 0 or not limited:
+            session = final.get("session_id") or session  # never resume a session that did no work
+        # total_cost_usd is cumulative over a resumed session (usage tokens are per call), so
+        # take it as the running total rather than adding it up.
+        spent = max(spent, final.get("total_cost_usd") or 0)
         turns += final.get("num_turns") or 0
         u = final.get("usage", {})
         for k in TOK:
@@ -109,16 +194,34 @@ def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout,
             calls[k] = calls.get(k, 0) + v
         for k, v in rc.items():
             chars[k] = chars.get(k, 0) + v
+        if limited:  # wait it out and carry on; partial spend above is still counted
+            rounds.append({"round": rnd, "stop": "rate_limited", "parsed": False,
+                           "cum_cost_usd": round(spent, 4)})
+            waits += 1
+            if waits > LIMIT_MAX_WAITS:
+                any_error, stop = True, "rate_limited"
+                break
+            print(f"  usage limit hit ({str(final.get('result'))[:80]!r}); waiting {LIMIT_WAIT_S}s", flush=True)
+            time.sleep(LIMIT_WAIT_S)
+            continue
+        n_cont += 1 if "--resume" in cmd else 0  # this slice was worked on; next round gets the next
         f, parsed = extract_findings(final.get("result") or last_text)
         over_budget = stop == "error_max_budget_usd"
+        if final.get("is_error") and not over_budget:
+            any_error = True  # auth failure, rate limit, API error: reported with subtype "success"
+            stop = f"api_error_{final.get('api_error_status') or final.get('terminal_reason')}"
         if parsed:
             findings = f
         elif not over_budget:
             any_error = True  # no output and not a budget stop: rate limit, crash, bad format
         rounds.append({"round": rnd, "stop": stop, "parsed": parsed, "cum_cost_usd": round(spent, 4),
-                       "cum_output_tokens": tokens["output_tokens"], "findings": f if parsed else None})
+                       "cum_output_tokens": tokens["output_tokens"],
+                       "tool_calls": sum(c.values()), "findings": f if parsed else None})
         if not final or any_error or over_budget or not session:
             break
+        if len(rounds) >= 2 and all(r.get("tool_calls") == 0 for r in rounds[-2:]):
+            stop = "idle"  # two rounds in a row without a single tool call: nothing is being
+            break          # audited any more, so further spend would only buy repetition
 
     # A cell only counts if the agent really ran and produced parseable findings at least
     # once. Rate-limit or error text must never be scored as "found nothing".
@@ -127,7 +230,8 @@ def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout,
     res = {
         "valid": valid, "task": task.slug, "cwe": task.cwe, "arm": arm.name, "variant": variant,
         "seed": seed, "model": model, "budget_usd": budget_usd, "stop": stop,
-        "wall_s": round(time.time() - t0, 1), "turns": turns, "n_rounds": len(rounds),
+        "wall_s": round(time.time() - t0, 1), "limit_waits": waits, "turns": turns,
+        "n_rounds": len(rounds),
         "cost_usd": round(spent, 4),
         "tokens": {"input": tokens["input_tokens"], "output": tokens["output_tokens"],
                    "cache_write": tokens["cache_creation_input_tokens"],
@@ -143,32 +247,49 @@ def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout,
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tasks", nargs="+", required=True, help="slugs, or 'all'")
+    ap.add_argument("--tasks", nargs="+", required=True, help="slugs, 'pilot' (bench/pilot_tasks.json) or 'all'")
     ap.add_argument("--arms", nargs="+", default=["grep"])
     ap.add_argument("--variants", nargs="+", default=["vuln"], choices=["vuln", "fixed"])
     ap.add_argument("--seeds", type=int, default=1)
-    ap.add_argument("--model", default="sonnet")
+    ap.add_argument("--model", default="claude-sonnet-5-5")  # pinned: aliases can move
     ap.add_argument("--budget-usd", type=float, default=2.0)
     ap.add_argument("--max-findings", type=int, default=10)
-    ap.add_argument("--max-rounds", type=int, default=12)
+    ap.add_argument("--max-rounds", type=int, default=40)
+    ap.add_argument("--jobs", type=int, default=1, help="cells run in parallel")
+    ap.add_argument("--runs-dir", default="runs", help="output directory, relative to the repo root")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per round")
     a = ap.parse_args()
+    global RUNS
+    RUNS = ROOT / a.runs_dir
     tasks = load_tasks()
-    slugs = list(tasks) if a.tasks == ["all"] else a.tasks
-    for slug in slugs:
-        for arm_name in a.arms:
-            arm = ARMS[arm_name]
-            if not arm.ready:
-                raise SystemExit(f"arm '{arm_name}' is not wired yet (see bench/arms.py)")
-            for variant in a.variants:
-                for seed in range(1, a.seeds + 1):
-                    r = run_cell(tasks[slug], arm, variant, seed, a.model, a.budget_usd,
-                                 a.max_findings, a.timeout, a.max_rounds)
-                    s, t = r["score"], r["tokens"]
-                    print(f"{arm_name:9} {variant:5} s{seed} {slug[:44]:44} valid={r['valid']} "
-                          f"file_hit={s['file_hit']} n={s['n_findings']} rounds={r['n_rounds']} "
-                          f"out_tok={t['output']} ${r['cost_usd']} tools={r['tool_calls']}",
-                          flush=True)
+    if a.tasks == ["pilot"]:
+        slugs = [t["slug"] for t in json.loads((ROOT / "bench/pilot_tasks.json").read_text())["tasks"]]
+    else:
+        slugs = list(tasks) if a.tasks == ["all"] else a.tasks
+    for arm_name in a.arms:
+        if not ARMS[arm_name].ready:
+            raise SystemExit(f"arm '{arm_name}' is not wired yet (see bench/arms.py)")
+    # Seeds outermost, arms innermost: every arm advances together, so a usage-limit pause,
+    # an interruption or time-of-day effects fall on all arms alike.
+    cells = [(slug, arm_name, variant, seed) for seed in range(1, a.seeds + 1) for slug in slugs
+             for variant in a.variants for arm_name in a.arms]
+
+    def go(cell):
+        slug, arm_name, variant, seed = cell
+        try:
+            r = run_cell(tasks[slug], ARMS[arm_name], variant, seed, a.model, a.budget_usd,
+                         a.max_findings, a.timeout, a.max_rounds)
+        except Exception as e:  # e.g. graph build failed: report, keep the other cells going
+            print(f"{arm_name:13} {variant:5} s{seed} {slug[:44]:44} FAILED {type(e).__name__}: "
+                  f"{str(e)[:200]}", flush=True)
+            return
+        s, t = r["score"], r["tokens"]
+        print(f"{arm_name:13} {variant:5} s{seed} {slug[:44]:44} valid={r['valid']} "
+              f"stop={r['stop']} file_hit={s['file_hit']} n={s['n_findings']} "
+              f"rounds={r['n_rounds']} ${r['cost_usd']} tools={r['tool_calls']}", flush=True)
+
+    with ThreadPoolExecutor(a.jobs) as ex:
+        list(ex.map(go, cells))
 
 
 if __name__ == "__main__":

@@ -7,8 +7,8 @@ Arms differ only in navigation tooling (`bench/arms.py`): `grep` (Read/Grep/Glob
 (the same plus a CPGQL query tool over a pre-built code property graph). `lsp`, `trailmark`
 and `map` are declared but not wired.
 
-    pip install -r requirements.txt          # mcp<2
-    # Joern: unpack joern-cli-linux-x86_64.zip (version in arms/JOERN_VERSION) to work/tools/
+    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # mcp<2; run the harness with .venv/bin/python
+    # Joern: unpack joern-cli-<platform>.zip (e.g. macos-arm64; version in arms/JOERN_VERSION) to work/tools/
     # Dataset: git clone https://github.com/iris-sast/cwe-bench-java vendor/cwe-bench-java
     python -m bench.run --tasks <slug...> --arms grep joern --variants vuln fixed --seeds 3 --budget-usd 2
     python -m bench.judge

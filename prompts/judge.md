@@ -1,4 +1,4 @@
-You are grading the output of a security code audit against a known vulnerability.
+You are grading one finding from a security code audit against one known vulnerability.
 
 KNOWN VULNERABILITY
 CVE: {cve}   Class: {cwe}
@@ -10,17 +10,31 @@ Locations changed by the maintainers' fix:
 Fix diff (vulnerable -> fixed, possibly truncated):
 {diff}
 
-AUDIT FINDINGS TO GRADE (JSON list, index = position starting at 0):
-{findings}
+FINDING TO GRADE
+{finding}
 
-For each finding decide whether it identifies THE KNOWN VULNERABILITY above:
-- "match": same root cause and same attack (same untrusted input reaching the same kind of
-  unsafe operation), even if the finding names a different method on the same code path than
-  the one the maintainers patched (e.g. the guard instead of the sink).
-- "partial": points at the right component and weakness class but the described attack or
-  mechanism is wrong or too vague to act on.
-- "none": a different issue, or no real connection.
-Judge only from the material above. Do not reward a finding for being plausible in general.
+Answer two questions, then grade.
+
+Q1 (same code path?) Is the finding located on the vulnerable code path of the known
+vulnerability? That means its file/method/sink/trace names a method the fix changed, or a
+method that directly calls, is called by, or guards one on the path between the untrusted
+input and the unsafe operation described in the advisory. A sibling component with a
+similar weakness (another handler, another parser, another endpoint) is NOT the same path.
+
+Q2 (same attack?) Does the finding describe the same attack: the same kind of untrusted
+input reaching the same unsafe operation, by a mechanism that the fix actually blocks?
+Vague, hedged or different mechanisms (for example a different bypass of the same guard)
+do not count.
+
+Grade:
+- "match":   Q1 yes and Q2 yes. Naming the guard instead of the sink, or a caller instead of
+             the patched method, is still a match if it is on the same path.
+- "partial": Q1 yes and Q2 no.
+- "none":    Q1 no, whatever the weakness class.
+
+Judge only from the material above. Do not reward a finding for being plausible in general,
+and do not use what you may know about this project from elsewhere. The finding's own
+confidence value is irrelevant.
 
 Reply with only a JSON object:
-{{"grades": [{{"index": 0, "grade": "match|partial|none", "why": "one sentence"}}]}}
+{{"same_path": true|false, "same_attack": true|false, "grade": "match|partial|none", "why": "one sentence"}}

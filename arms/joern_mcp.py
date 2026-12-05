@@ -86,7 +86,8 @@ def cpgql(query: str) -> str:
       cpg.typeDecl.name("Foo").method.name.l ; cpg.typeDecl.name("Foo").derivedTypeDecl.name.l
       cpg.annotation.name("Path|GET|POST|RequestMapping").method.fullName.l            // entry points
       def src = cpg.method.name("doGet").parameter; def snk = cpg.call.name("exec").argument
-      snk.reachableByFlows(src).map(_.elements.map(e => (e.code, e.method.name, e.lineNumber)).l).take(5).l
+      snk.reachableByFlows(src).map(_.elements.map(e => (e.code, e.location.methodShortName, e.lineNumber)).l).take(5).l
+      cpg.method.name("readEntry").repeat(_.caller)(_.maxDepth(4).emit).fullName.dedup.l  // transitive callers
     """
     while not _state["ready"]:
         time.sleep(1)

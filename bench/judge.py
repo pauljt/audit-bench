@@ -6,9 +6,11 @@ agent still reports the patched bug, i.e. a false positive.
   python -m bench.judge            # judge every valid, unjudged result
 """
 import argparse, difflib, json, subprocess
+from concurrent.futures import ThreadPoolExecutor
 from .tasks import ROOT, load_tasks, checkout
+from .run import clean_env
 
-JUDGE_VERSION = 1
+JUDGE_VERSION = 2
 
 
 def fix_diff(task, limit=40000):
@@ -22,7 +24,28 @@ def fix_diff(task, limit=40000):
     return text[:limit] + ("\n[diff truncated]" if len(text) > limit else "")
 
 
-def judge_result(res, task, model):
+def judge_one(prompt, model):
+    """Grade one finding. Returns a grade dict, or {"error": ...}; never a silent "none"."""
+    p = subprocess.run(["claude", "-p", prompt, "--output-format", "json", "--model", model,
+                        "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+                        "--no-session-persistence"], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=900, cwd=ROOT / "work",
+                       env=clean_env())
+    try:
+        out = json.loads(p.stdout)
+        text = out["result"]
+        g = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        assert not out.get("is_error") and g["grade"] in ("match", "partial", "none")
+        # the grade is a function of the two answers; recompute it so wording cannot drift
+        g["grade"] = ("none" if not g["same_path"] else "match" if g["same_attack"] else "partial")
+        g["cost_usd"] = out.get("total_cost_usd")
+        return g
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {p.stdout[-300:]}"}
+
+
+def judge_result(res, task, model, jobs=4):
+    """Each finding is graded in its own call, so a grade cannot depend on its neighbours."""
     findings = [{k: f.get(k) for k in ("cwe", "file", "method", "line", "source", "sink",
                                          "trace", "rationale")}
                 for f in res["findings"] if isinstance(f, dict)]
@@ -31,21 +54,18 @@ def judge_result(res, task, model):
                 "partial": False, "first_match_rank": None}
     adv = json.loads((ROOT / "vendor/cwe-bench-java/advisory" / f"{task.slug}.json").read_text())
     locs = sorted({f"{t['file']} :: {t['class']}.{t['method'] or '(class-level)'}" for t in task.truth})
-    prompt = (ROOT / "prompts/judge.md").read_text().format(
-        cve=task.cve, cwe=task.cwe,
-        advisory=(adv.get("summary", "") + " " + adv.get("details", ""))[:4000],
-        locations="\n".join(locs[:40]), diff=fix_diff(task),
-        findings=json.dumps(findings, indent=1))
-    p = subprocess.run(["claude", "-p", prompt, "--output-format", "json", "--model", model,
-                        "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-                        "--no-session-persistence"], capture_output=True, text=True,
-                       stdin=subprocess.DEVNULL, timeout=900, cwd=ROOT / "work")
-    try:
-        text = json.loads(p.stdout)["result"]
-        grades = json.loads(text[text.index("{"):text.rindex("}") + 1])["grades"]
-        assert len(grades) == len(findings)
-    except Exception as e:  # never turn a judge failure into a "none"
-        return {"version": JUDGE_VERSION, "error": f"{type(e).__name__}: {p.stdout[-300:]}"}
+    tpl = (ROOT / "prompts/judge.md").read_text()
+    common = dict(cve=task.cve, cwe=task.cwe,
+                  advisory=(adv.get("summary", "") + " " + adv.get("details", ""))[:4000],
+                  locations="\n".join(locs[:40]), diff=fix_diff(task))
+    with ThreadPoolExecutor(jobs) as ex:
+        grades = list(ex.map(lambda f: judge_one(tpl.format(finding=json.dumps(f, indent=1), **common),
+                                                 model), findings))
+    errs = [g["error"] for g in grades if "error" in g]
+    if errs:
+        return {"version": JUDGE_VERSION, "error": errs[0]}
+    for i, g in enumerate(grades):
+        g["index"] = i
     match = [g["index"] for g in grades if g["grade"] == "match"]
     return {"version": JUDGE_VERSION, "model": model, "grades": grades, "detected": bool(match),
             "partial": any(g["grade"] == "partial" for g in grades),
@@ -68,16 +88,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="opus")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--runs", default="runs", help="runs directory, relative to the repo root")
     a = ap.parse_args()
     tasks = load_tasks()
-    for path in sorted((ROOT / "runs").rglob("result.json")):
+    for path in sorted((ROOT / a.runs).rglob("result.json")):
         res = json.loads(path.read_text())
         if not res.get("valid"):
             continue
         j = res.get("judge", {})
         if not a.force and j.get("version") == JUDGE_VERSION and "error" not in j:
             continue
-        res["judge"] = judge_result(res, tasks[res["task"]], a.model)
+        try:
+            res["judge"] = judge_result(res, tasks[res["task"]], a.model)
+        except Exception as e:  # e.g. a checkout failed: record it and keep going
+            res["judge"] = {"version": JUDGE_VERSION, "error": f"{type(e).__name__}: {str(e)[:300]}"}
         if "error" not in res["judge"]:
             res["judge"]["first_detection_cost_usd"] = first_detection_cost(res)
         path.write_text(json.dumps(res, indent=2))
