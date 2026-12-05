@@ -1,108 +1,166 @@
-# Pilot status and next steps (paused 2026-12-05)
+# Pilot status (finished 2026-12-06: seeds 1 and 2, judged and analysed)
 
-Read this to pick the work up in a new session.
+Read this to pick the work up in a new session. Full numbers: `results/pilot-s12-analysis.txt`
+(all 15 tasks), `results/pilot-s12-analysis-no-oauth.txt` (spring-security-oauth excluded, see
+"Judge"), `results/pilot-s12-report.txt`.
 
 ## What the experiment is
 
 Question: does giving an LLM security auditor a code graph (Joern) beat plain grep/read, per dollar? The long-term target is very large Java monoliths, so repo size and trace depth matter more than headline accuracy.
 
 - **Dataset:** CWE-Bench-Java (`vendor/cwe-bench-java`).
-- **Pilot tasks:** 15, fixed in `bench/pilot_tasks.json`.
-  - Four CWE classes: path traversal (022), XSS (079), code injection (094), command injection (078).
-  - Weighted to larger repos.
-  - All 15 are tasks the no-tools memorisation control never solved (`bench/control_summary.json`).
-- **Arms:** the only thing that differs between arms is the navigation tooling. Same model, base prompt and budget.
-  - `grep`: Grep, Read and Glob only.
+- **Pilot tasks:** 15, fixed in `bench/pilot_tasks.json`: path traversal (022, 5), XSS (079, 4), code injection (094, 3), command injection (078, 3); weighted to larger repos; all never solved by the no-tools memorisation control.
+- **Arms** differ only in navigation tooling (same model, prompt, budget):
+  - `grep`: Grep, Read, Glob.
   - `joern`: grep plus an optional `mcp__joern__cpgql` tool.
-  - `joern-guided`: the same tool, plus `prompts/joern_guided.md` (a generic graph-first workflow).
-- **Cell:** one arm × task × copy (vulnerable or fixed) × seed.
-  - $2 notional budget per cell, run as multi-round sessions with a per-round findings checkpoint.
-  - Cells run on `claude-sonnet-5-5` (`--model` is set by the harness; this chat's `/model` does not affect it).
-  - The judge runs on Opus.
-- **Auth:** the Claude subscription login, not an API key. Usage limits are waited out: the harness polls every 15 minutes for up to 24 hours.
+  - `joern-guided`: the same tool plus `prompts/joern_guided.md` (graph-first workflow).
+- **Cell:** arm × task × copy (vulnerable or fixed) × seed. $2 notional budget, multi-round with per-round findings checkpoints, `claude-sonnet-5-5`. Judge: Opus, one call per finding, blind to arm and copy.
+- **Auth:** Claude subscription login; usage limits are waited out.
 
-## Where the pilot is
+## Final state
 
-There are 270 cells in total: 15 tasks × 3 arms × 2 copies × 3 seeds.
+- **Decided:** seeds 1 and 2 only. Seed 3 was dropped. 17 seed-3 cells exist on disk and are excluded everywhere (`--seeds 2`).
+- **180 / 180 cells valid** (15 tasks × 3 arms × 2 copies × 2 seeds), all judged. Balanced: every task has 2 runs per arm per copy.
+- Notional spend: cells $280.66, judge $68.09 (1,054 findings graded, ~$0.065 each: 4× the earlier $16 estimate, because every call carries the fix diff, up to 40k chars).
+- The loosened "escaped the repo" rule is **kept for now**. It let through **4 of 180 cells**, all `~/.m2` dependency lookups (1 grep, 1 joern, 2 joern-guided; none of them a detection, none a false positive). Under the original rule they would have been re-run.
 
-| Seed | Valid | Invalid (to re-run) | Not yet run |
+## Results (seeds 1–2, 15 tasks, each task weighted equally)
+
+### Detection and false positives
+
+| Arm | Detection (vuln copy) | + partial | False positive (fixed copy) | $/cell | cpgql/cell |
+|---|---|---|---|---|---|
+| grep | 0.57 | 0.67 | 0.03 | 1.59 | 0 |
+| joern | 0.60 | 0.70 | 0.00 | 1.52 | 0.6 |
+| joern-guided | 0.60 | 0.73 | 0.10 | 1.56 | 3.1 |
+
+Paired per-task differences, bootstrap 95% CI (10k resamples of tasks):
+
+| Comparison | Detection | False positives |
+|---|---|---|
+| joern − grep | +0.03 [−0.07, +0.13]; better on 2 tasks, worse on 1, tied on 12 | −0.03 [−0.10, 0.00] |
+| guided − grep | +0.03 [−0.10, +0.17]; better on 3, worse on 2, tied on 10 | +0.07 [0.00, +0.17] |
+| guided − joern | 0.00 [−0.13, +0.13] | +0.10 [0.00, +0.27] |
+
+Without the mislabeled oauth task (14 tasks): both Joern arms +0.07 over grep on detection, guided −grep FP still +0.07. Every difference rests on 1–3 tasks. A bound of exactly 0.00 means some resamples contain none of the tasks that differ; it is not evidence of an effect.
+
+### Detection against cumulative spend (share of vuln cells; first round the match appeared)
+
+| Arm | ≤$0.25 | ≤$0.50 | ≤$1.00 | ≤$1.50 | ≤$2.00 |
+|---|---|---|---|---|---|
+| grep | 0.40 | 0.43 | 0.53 | 0.57 | 0.57 |
+| joern | 0.43 | 0.47 | 0.57 | 0.60 | 0.60 |
+| joern-guided | 0.37 | 0.47 | 0.47 | 0.57 | 0.60 |
+
+Mean spend at first detection: grep $0.28, joern $0.30, guided $0.44. The graph-first workflow spends its early budget on graph exploration and finds things later. After $1.50 only one more cell detects anything (a guided one).
+
+### By repository size (Java bytes; tasks in thirds of 5)
+
+| Arm | small 0.3–1.1 MB | medium 2.6–5.3 MB | large 5.8–73 MB |
 |---|---|---|---|
-| 1 | 86 | 4 | 0 |
-| 2 | 75 | 2 | 13 |
-| 3 | 0 | 0 | 90 |
-| **Total** | **161** | **6** | **103** |
+| grep | det 0.30 | 0.70 | 0.70 |
+| joern | 0.50 | 0.60 | 0.70 |
+| joern-guided | 0.30 | 0.60 (fp 0.30) | 0.90 |
 
-The 6 invalid cells:
-- `joern` fixed s1, script-security-plugin: escaped_repo (`~/.m2`)
-- `grep` vuln s1, script-security-plugin: escaped_repo (`~/.m2`)
-- `joern-guided` fixed s1, script-security-plugin: escaped_repo (`~/.m2`)
-- `joern-guided` fixed s1, workflow-cps-plugin: one round's output did not parse
-- `grep` vuln s2, james-project: escaped_repo (a `..` path that stayed inside the repo; a false alarm)
-- `joern-guided` vuln s2, james-project: escaped_repo (the same false alarm)
+The guided arm's lead on large repos is graylog (2/2 vs 1/2) and nifi (1/2 vs 0/2): two tasks, one cell each.
 
-**Results are not judged yet**, so there are no detection numbers. The run logs print only `file_hit` (whether any finding named the right file), which is not the score.
+### By CWE class (detection; false positives are 0 except where noted)
 
-### Why it keeps hitting usage limits
+| Arm | 022 path (5) | 078 command (3) | 079 XSS (4) | 094 code inj. (3) |
+|---|---|---|---|---|
+| grep | 0.90 | 0.00 | 0.62 (fp 0.12) | 0.50 |
+| joern | 0.90 | 0.00 | 0.75 | 0.50 |
+| joern-guided | 1.00 | 0.17 | 0.62 (fp 0.25) | 0.33 (fp 0.17) |
 
-Each cell is pushed to use most of its $2; the median spend is $1.72. A cheaper model just takes more turns to reach that, so Sonnet does not buy more cells per window.
+Command injection is almost never found (script-security, workflow-cps, nifi: 1 detection in 18 cells).
 
-A median cell is about 5.1 M cached-read tokens, 0.14 M cache-write and 54 k output. Almost all of that is re-sending the growing conversation on each of roughly 70 tool calls.
+### Graph use
 
-With 3 cells in parallel, one 5-hour window holds about 40–45 cells. The remaining ~109 cells need roughly 3 windows, and each window locks you out of Claude in the meantime.
+- `joern` (optional): mean 0.6 cpgql calls per cell, median 0, max 4; **36 of 60 cells never called it**; 0.9% of all tool calls.
+- `joern-guided`: mean 3.1, median 3, max 8; every cell used it; 4.6% of tool calls. Grep and Read still make up ~95%.
+- More use did not go with better results. By call bucket, guided vuln-copy match rate is 0.50 (1–2 calls), 0.63 (3–5) and 0.67 (6+, n=3). Within a task, comparing the seed with more calls against the one with fewer: the more-calls seed alone detected in 1 task, the fewer-calls seed alone in 0, same outcome in 10 (joern: 0 / 0 / 3). There is no usable signal.
 
-## Changes to the harness
+### Tokens and spend per cell
 
-All changes are committed on branch `pilot-harness` (one commit on top of `9a81aeb`; not merged into `main` or pushed).
+All arms look alike: mean $1.51–1.60, median ~$1.72; ~52k output tokens, ~135k cache-write, 4.7–5.1 M cache-read; ~90 turns; about a third of cells stop idle before the budget. Joern build time per repo is 8 s (antisamy) to 170 s (camel, 73 MB → 84 MB CPG); the full table is in the analysis file.
 
-- `work/pilot-harness.diff` is the harness the first run started with. `work/pilot-harness-2.diff` is the harness at the restart.
-- The only change between the two is in `bench/run.py` (`one_round`): the "escaped the repo" check now invalidates a cell only when a path, after normalising `..`, lands inside the benchmark's own tree (`ROOT`, outside the audited repo). That tree holds the other copy, the advisories and earlier runs.
-- Allowed under the new check: `..` paths that stay in the repo, the CLI's own tool-result spill files under `~/.claude/projects/.../tool-results/`, and looking up dependencies in `~/.m2`.
-- **Decision for you:** confirm or revert this. It affects only cells run after the restart. Some seed-1 cells were invalidated under the stricter rule and are being re-run under the looser one.
+## Joern indexing failures (a finding in its own right)
 
-## Things noticed so far (seed 1, unjudged)
+The fixed recipe (javasrc frontend, default overlays, 10 GB heap, 60-minute limit) failed on **5 of the 20 repositories tried (25%)**:
 
-- **Graph use is light.**
-  - The guided arm makes 1–6 `cpgql` calls per cell against 50–100 grep and read calls.
-  - The optional arm made zero calls on the 8 largest tasks and 1–2 on some smaller ones.
-- **Spend:** most cells reach about $1.70 of the $2. Small repos (antisamy, spring-security-oauth, spring-boot-admin) stop idle at about $1.
-- **Joern failed to index 5 of the 20 repos tried:**
-  - aws-sdk-java hit the 60-minute / 10 GB build limit.
-  - Payara, wildfly, keycloak and activemq crash in Joern's data-flow pass.
-  - Each was replaced by the next task down in its class; the substitutions are recorded in `bench/pilot_tasks.json`.
-  - Report this as a scale and reliability finding.
-- **The size range is narrower than planned.** The largest task is camel (73 MB of Java), and outside path traversal only nifi is above 4 MB.
+| Repo | Java size | Failure |
+|---|---|---|
+| aws-sdk-java | 735 MB, 110k files | timed out at 60 min |
+| Payara | 66 MB | crashed after 145 s |
+| wildfly | 35 MB | crashed after 55 s |
+| activemq | 20 MB | crashed after 75 s |
+| keycloak (fixed copy; the vuln copy built) | 3 MB | crashed after 29 s |
+
+- The crashes are **not about size**: camel (73 MB) and nifi (54 MB) built in 2–3 minutes, while keycloak at 3 MB crashed. They are attributed to Joern's data-flow pass (diagnosis from the earlier session; only the last 800 characters of each log were kept, so the root exception is not recorded).
+- Only the build that exceeded the limit was a scale failure, and that is the one size that matters for the monolith target.
+- Each failed task was replaced by the next one down in its class (`bench/pilot_tasks.json`). So the pilot **only contains repos Joern could index**, which flatters the graph arms: in practice a graph tool fails to exist for a quarter of real repos.
+
+## Judge
+
+Spot-checked by hand: about 30 findings across oauth, antisamy, xwiki, ff4j and camel, including every method that several arms flagged and that got mixed grades (12 of 222 such pairs).
+
+- **Where the ground truth is right, vulnerable-copy grades are consistent.** All antisamy and ff4j matches describe the real mechanism. Same-method findings that describe a different mechanism are correctly graded partial.
+- **Wrong ground truth: spring-security-oauth CVE-2018-1260.** CWE-Bench-Java's fix data points at a Bearer-casing change in `DefaultOAuth2RequestAuthenticator`. The advisory (and every agent) describes SpEL injection via scope names on the whitelabel approval page. All three arms found the real bug in both seeds, but the judge graded six near-identical findings as 1 match, 4 partial and 1 none. That task's scores are noise; `--exclude spring-security-oauth` gives the sensitivity run.
+- **Hedged findings are graded inconsistently.** On the xwiki fixed copy, four near-identical "javascript: link reaches href; I couldn't confirm the sanitizer blocks it" findings got match, partial, partial, match. These decide the xwiki false positives, and so most of the guided arm's FP excess.
+- **The judge cannot check fixed-copy claims.** It sees the fix diff, not the code the finding was written against. The guided ff4j fixed-copy "match" says the class is instantiated before the type check (false in the fixed code), though its static-initialiser point is a real residue of the fix. The FP rate therefore means "still reports the patched bug", not "is wrong".
+
+## What this pilot can and cannot conclude
+
+**Can:**
+- The harness works end to end at this scale. Cells are cheap to compare: every arm spends about the same per cell.
+- With a $2 budget, an optional graph tool is mostly ignored (60% of cells never call it). Telling the agent to use it first makes it call the graph about 3 times per cell, and that does not change what it finds.
+- Joern's off-the-shelf indexing is unreliable on real Java repos (5 of 20 failed). That matters as much as accuracy for the monolith goal.
+- Command injection tasks are hard for every arm. Path traversal is nearly solved by every arm.
+
+**Cannot:**
+- Whether either Joern arm detects more than grep. The observed +0.03 (+0.07 without oauth) comes from 2–3 tasks out of 15, and every interval spans zero or touches it. With 15 tasks × 2 seeds, a real difference smaller than roughly ±0.15 would not show up reliably.
+- Whether the guided arm really has more false positives: +0.07, from 2 tasks, decided by judge grades that were inconsistent on exactly those findings.
+- Anything about monolith scale. The largest task indexed is 73 MB; the one that would test scale (aws-sdk, 735 MB) could not be indexed.
+- Per-CWE or per-size differences (3–5 tasks per bucket).
+
+## Changes to the harness in this session
+
+- **The disk filled because of Joern workspaces.** The MCP server made a new workspace in `$TMPDIR` on every server start (every round) and `importCpg` copies the graph into it; nothing deleted them (3,129 dirs, 140 GB). Now:
+  - `arms/joern_mcp.py` takes a workspace root (third argument) and deletes its own workspace on exit.
+  - `bench/run.py` gives each cell its own root under `$TMPDIR/bench-joern-*` and removes it when the cell ends, whatever happens.
+- `bench/run.py` deletes each finished cell's CLI transcripts (`~/.claude/projects/<cwd>/<session>.jsonl` and the spill dir), matched by session id.
+- **Disk guard:** `--min-free-gb` (default 25). The check runs at startup, before each cell and before each round. When it trips, no new cells start, running cells stop before their next round without writing `result.json` (so they are re-run), and the run exits with a `DISK GUARD` message.
+- A re-run of a cell now deletes the previous attempt's `round*` logs first. Before, stale rounds 18–22 survived in `joern-guided/fixed/workflow-cps/seed1`. `analyze` reads only the rounds listed in `result.json`.
+- `bench.judge`: `--seeds`, `--only`, `--jobs`. `bench.report`: `--seeds`.
+- `bench.analyze` rewritten and run on real data: seed filter and balance check, FP paired differences, CWE split, graph-use relation, tokens/spend, Joern build table, strict-rule escape audit, `--exclude`. Checked against hand counts (per-arm means, one paired difference and three tasks from raw grades).
 
 ## Next steps
 
-1. **Decide how much more to run:**
-   - (a) Finish seed 2 only: 6 re-runs + 13 cells, under one usage window. This gives every task 2 seeds per arm on both copies, which is enough for the paired analysis.
-   - (b) Run all three seeds: about 109 cells, about 3 windows.
-   - (c) Lower the budget for new cells. Not recommended mid-pilot: it mixes two conditions. Curves at a $1 cutoff can be read from the existing per-round checkpoints instead.
-2. **Resume the run.** It skips finished cells and re-runs invalid ones:
-   ```bash
-   caffeinate -i .venv/bin/python -m bench.run --tasks pilot --arms grep joern joern-guided --variants vuln fixed --seeds 3 --budget-usd 2 --jobs 3 2>&1 | tee work/pilot-3.log
-   ```
-   For seed 2 only, use `--seeds 2`. Using `--jobs 2` is slower but leaves some allowance free for you.
-3. **Judge:** `.venv/bin/python -m bench.judge` (Opus, one call per finding, about $16 notional for the full pilot).
-4. **Report:** `.venv/bin/python -m bench.report`.
-5. **Analyse:** `.venv/bin/python -m bench.analyze`.
-   - It produces paired per-task differences with 10k-resample bootstrap 95% intervals, detection against cumulative spend, results by repo-size thirds, `cpgql` usage, and a per-task table.
-   - It is written but **untested on real data**, so expect to fix small things.
-6. **Unfinished side question:** how much of each repo does a $2 cell get through?
-   - The plan was to compare slices assigned (`package_slices` in `bench/run.py`; round *n* is assigned slice *n−1*) with Java files and bytes actually Read, from the `runs/**/round*.jsonl` logs.
-   - The script was stopped mid-way because walking camel and nifi is slow. It reads only logs, so it costs nothing against the allowance.
-7. **Later (step 6 of the original brief; not started):** Trailmark arm (via its Python QueryEngine API), LSP arm, static-map arm, retrieval/vector arm, then a hierarchical graph design for monolith scale.
-8. **Merge `pilot-harness` into `main`** when you're happy with it.
+1. **Fix or drop the oauth task**: correct its ground truth (the real fix for CVE-2018-1260 touches the whitelabel approval endpoint / SpelView), then re-judge just that task (`bench.judge --only spring-security-oauth --force`).
+2. **Tighten the judge before any larger run.** Give it explicit rules for hedged findings, and on fixed copies give it the fixed code at the finding's location so it can tell a stale claim from a true residue.
+3. **Decide on the escape rule** (4 cells affected, all `~/.m2`).
+4. **Power:** to resolve differences of ~0.1 you need many more tasks, not seeds. Ties dominate (10–12 of 15 tasks), so more seeds on the same tasks add little.
+5. **Monolith scale:** the graph arm cannot be tested where it matters until indexing works at 700 MB+ (partial/incremental CPGs, or another indexer). Candidate arms from the original plan: Trailmark, LSP, static map, retrieval, hierarchical graph.
+6. Unfinished side question: how much of each repo a $2 cell gets through (slices assigned vs files read; log-only).
+7. Merge `pilot-harness` into `main` when you're happy with it.
 
 ## Where things are
 
 | Path | What |
 |---|---|
-| `runs/<arm>/<variant>/<task>/seed<N>/` | `result.json` plus per-round `.jsonl` and `.stderr` |
+| `results/` | Analysis and report output for seeds 1–2 (committed) |
+| `runs/<arm>/<variant>/<task>/seed<N>/` | `result.json` (with `judge`) plus per-round `.jsonl` and `.stderr` |
 | `runs-control/` | No-tools memorisation control (judged) |
-| `work/pilot.log`, `work/pilot-2.log` | Run logs (first run, restart) |
-| `work/src/<opaque id>/` | Checkouts; ids are opaque so the CVE does not leak through the path |
+| `work/pilot*.log`, `work/judge-*.log` | Run and judge logs |
+| `work/src/<opaque id>/` | Checkouts (opaque ids so the CVE does not leak) |
 | `work/cpg/` | Joern graphs |
 | `work/prebuild.json` | Checkout and graph build status |
-| `bench/pilot_tasks_unfiltered.json` | Original selection and the full 65-task pool |
-| `.venv/` | Python 3.12 environment; run everything with `.venv/bin/python` |
+| `.venv/` | Python 3.12; run everything with `.venv/bin/python` |
+
+Commands for seeds 1–2:
+
+```bash
+.venv/bin/python -m bench.judge --seeds 2
+.venv/bin/python -m bench.report --seeds 2
+.venv/bin/python -m bench.analyze --seeds 2 [--exclude spring-security-oauth]
+```

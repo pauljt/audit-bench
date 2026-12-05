@@ -1,0 +1,135 @@
+180 valid judged cells (seeds 1..2); skipped {'seed>2': 17}
+Balanced: 15 tasks x 3 arms x 2 copies x 2 seeds
+
+== Per arm (each task weighted equally)
+detect = judged match on the vulnerable copy; false+ = judged match on the fixed copy;
++partial counts a 'partial' grade (right code path, wrong mechanism) as well.
+arm             detect +partial  false+ +partial  $/cell  rounds  tools  cpgql
+grep              0.57     0.67    0.03     0.50    1.59    21.9   72.6    0.0
+joern             0.60     0.70    0.00     0.37    1.52    22.6   66.7    0.6
+joern-guided      0.60     0.73    0.10     0.43    1.56    20.9   68.1    3.1
+
+== Paired per-task differences, bootstrap 95% CI (10k resamples of the tasks)
+  detection (vuln copy):
+    joern         minus grep         : +0.033  [-0.067, +0.133]  higher on 2, lower on 1, tied on 12 of 15 tasks
+    joern-guided  minus grep         : +0.033  [-0.100, +0.167]  higher on 3, lower on 2, tied on 10 of 15 tasks
+    joern-guided  minus joern        : +0.000  [-0.133, +0.133]  higher on 2, lower on 2, tied on 11 of 15 tasks
+  false positives (fixed copy):
+    joern         minus grep         : -0.033  [-0.100, +0.000]  higher on 0, lower on 1, tied on 14 of 15 tasks
+    joern-guided  minus grep         : +0.067  [+0.000, +0.167]  higher on 2, lower on 0, tied on 13 of 15 tasks
+    joern-guided  minus joern        : +0.100  [+0.000, +0.267]  higher on 2, lower on 0, tied on 13 of 15 tasks
+
+== Share of cells with a matching finding by cumulative spend (first round it appeared)
+  vuln copy  (detection)
+  arm            <=$0.25  <=$0.5  <=$1.0  <=$1.5  <=$2.0   final
+  grep              0.40    0.43    0.53    0.57    0.57    0.57
+  joern             0.43    0.47    0.57    0.60    0.60    0.60
+  joern-guided      0.37    0.47    0.47    0.57    0.60    0.60
+  (cells only: not task-weighted. 'final' can exceed the $2 column when a match was
+   first seen in a round whose checkpoint is missing; see first_detection_cost_usd.)
+  fixed copy  (false positives)
+  arm            <=$0.25  <=$0.5  <=$1.0  <=$1.5  <=$2.0   final
+  grep              0.00    0.03    0.03    0.03    0.03    0.03
+  joern             0.00    0.00    0.00    0.00    0.00    0.00
+  joern-guided      0.03    0.03    0.10    0.10    0.10    0.10
+  (cells only: not task-weighted. 'final' can exceed the $2 column when a match was
+   first seen in a round whose checkpoint is missing; see first_detection_cost_usd.)
+
+== By repository size (Java bytes, vulnerable copy; tasks in thirds)
+  arm                      small 0.3-1.1MB          medium 2.6-5.3MB          large 5.8-72.9MB
+  grep              det 0.30  fp 0.00  n=5    det 0.70  fp 0.10  n=5    det 0.70  fp 0.00  n=5
+  joern             det 0.50  fp 0.00  n=5    det 0.60  fp 0.00  n=5    det 0.70  fp 0.00  n=5
+  joern-guided      det 0.30  fp 0.00  n=5    det 0.60  fp 0.30  n=5    det 0.90  fp 0.00  n=5
+
+== By CWE class
+  arm                    CWE-022 (n=5)         CWE-078 (n=3)         CWE-079 (n=4)         CWE-094 (n=3)
+  grep               det 0.90  fp 0.00     det 0.00  fp 0.00     det 0.62  fp 0.12     det 0.50  fp 0.00
+  joern              det 0.90  fp 0.00     det 0.00  fp 0.00     det 0.75  fp 0.00     det 0.50  fp 0.00
+  joern-guided       det 1.00  fp 0.00     det 0.17  fp 0.00     det 0.62  fp 0.25     det 0.33  fp 0.17
+
+== Graph use (cpgql calls per cell)
+  joern         mean 0.6  median 0  max 4  zero-call cells 36/60  cpgql share of all tool calls 0.9%
+    vuln  match rate by calls: 0: 0.68 (n=19)  1-2: 0.50 (n=10)  3-5: 0.00 (n=1)
+    fixed match rate by calls: 0: 0.00 (n=17)  1-2: 0.00 (n=12)  3-5: 0.00 (n=1)
+    within-task, vulnerable copy (seed with more cpgql calls vs fewer): more-calls seed only detected 0, fewer-calls seed only 0, same outcome 3
+  joern-guided  mean 3.1  median 3  max 8  zero-call cells 0/60  cpgql share of all tool calls 4.6%
+    vuln  match rate by calls: 1-2: 0.50 (n=8)  3-5: 0.63 (n=19)  6+: 0.67 (n=3)
+    fixed match rate by calls: 1-2: 0.17 (n=12)  3-5: 0.06 (n=18)
+    within-task, vulnerable copy (seed with more cpgql calls vs fewer): more-calls seed only detected 1, fewer-calls seed only 0, same outcome 10
+
+== Tokens and spend per cell
+  arm           variant   $ mean   $ med   out k    in k    cw k    cr M  turns  wall m idle stop
+  grep          vuln        1.60    1.72    53.3     0.1   140.1    5.01     94    17.6     9/30
+  grep          fixed       1.59    1.73    51.3     0.1   140.5    5.10     96    26.2     8/30
+  joern         vuln        1.54    1.71    52.7     0.1   136.9    4.65     90    30.7    12/30
+  joern         fixed       1.51    1.71    50.5     0.1   130.9    4.76     89    12.6    12/30
+  joern-guided  vuln        1.56    1.72    52.1     0.1   138.8    4.78     88    23.2    11/30
+  joern-guided  fixed       1.57    1.72    51.6     0.1   137.7    4.99     90    19.7    10/30
+  total notional spend: cells $280.66, judge $68.09 (1054 findings graded)
+
+== Joern graph build per repository (javasrc frontend, 10 GB heap, 60 min limit)
+  task                                          copy   Java MB  files  build s  CPG MB  status
+  aws__aws-sdk-java_CVE-2022-31159_1.12.260     vuln     735.1 110613     3600          FAILED: timed out
+  apache__camel_CVE-2019-0194_2.21.4            vuln      72.9  18145    170.3    84.3  ok
+  apache__camel_CVE-2019-0194_2.21.4            fixed     71.0  17571    165.6    82.0  ok
+  payara__Payara_CVE-2022-37422_5.2022.2        vuln      65.5   8192      145          FAILED: crashed (data-flow pass)
+  apache__nifi_CVE-2022-33140_1.16.2            vuln      53.8   7579    130.1    90.5  ok
+  apache__nifi_CVE-2022-33140_1.16.2            fixed     53.8   7578     83.2    90.5  ok
+  wildfly__wildfly_CVE-2018-1047_11.0.0.Final   vuln      35.5   8023       55          FAILED: crashed (data-flow pass)
+  asf__james-project_CVE-2022-22931_3.6.0       fixed     27.8   5303     38.1    32.1  ok
+  asf__james-project_CVE-2022-22931_3.6.0       vuln      27.7   5299     36.8    32.1  ok
+  apache__activemq_CVE-2014-3576_5.10.1         vuln      20.1   3676       75          FAILED: crashed (data-flow pass)
+  Graylog2__graylog2-server_CVE-2023-41044_5.1.2fixed     16.4   4016     43.7    26.8  ok
+  Graylog2__graylog2-server_CVE-2023-41044_5.1.2vuln      16.4   4011     53.3    26.7  ok
+  apache__dolphinscheduler_CVE-2022-26884_2.0.5 fixed      5.8   1188     32.2    10.1  ok
+  apache__dolphinscheduler_CVE-2022-26884_2.0.5 vuln       5.8   1188     34.3    10.1  ok
+  apache__rocketmq_CVE-2019-17572_4.6.0         fixed      5.4    971     29.7    11.4  ok
+  apache__rocketmq_CVE-2019-17572_4.6.0         vuln       5.3    969     47.7    11.3  ok
+  apache__jspwiki_CVE-2019-10076_2.11.0.M3      fixed      3.8    520     23.2     7.2  ok
+  apache__jspwiki_CVE-2019-10076_2.11.0.M3      vuln       3.8    520     23.9     7.1  ok
+  keycloak__keycloak_CVE-2014-3656_1.0.5.Final  fixed      3.2    854       29          FAILED: crashed (data-flow pass)
+  xwiki__xwiki-rendering_CVE-2023-32070_14.5    fixed      3.2    777     22.8     4.5  ok
+  xwiki__xwiki-rendering_CVE-2023-32070_14.5    vuln       3.1    775     23.1     4.5  ok
+  keycloak__keycloak_CVE-2014-3656_1.0.5.Final  vuln       3.0    791     30.2     7.9  ok (task not in pilot)
+  ff4j__ff4j_CVE-2022-44262_1.8.13              fixed      2.9    714    159.1     5.7  ok
+  ff4j__ff4j_CVE-2022-44262_1.8.13              vuln       2.9    710    163.5     5.7  ok
+  SpringSource__spring-security-oauth_CVE-2018-1fixed      2.6    762     20.1     4.4  ok
+  SpringSource__spring-security-oauth_CVE-2018-1vuln       2.6    762    149.9     4.4  ok
+  codecentric__spring-boot-admin_CVE-2022-46166_fixed      1.1    333     18.7     2.8  ok
+  codecentric__spring-boot-admin_CVE-2022-46166_vuln       1.1    333     20.5     2.8  ok
+  jenkinsci__workflow-cps-plugin_CVE-2022-25173_fixed      1.0    136     12.5     1.7  ok
+  jenkinsci__workflow-cps-plugin_CVE-2022-25173_vuln       1.0    136     19.7     1.7  ok
+  jenkinsci__script-security-plugin_CVE-2023-244fixed      0.5     55     10.4     0.9  ok
+  jenkinsci__script-security-plugin_CVE-2023-244vuln       0.5     55     15.4     0.9  ok
+  xuxueli__xxl-job_CVE-2020-29204_2.2.0         vuln       0.5    152     73.6     1.8  ok
+  xuxueli__xxl-job_CVE-2020-29204_2.2.0         fixed      0.5    141     91.3     1.8  ok
+  nahsra__antisamy_CVE-2016-10006_1.5.3         vuln       0.3     34      8.1     0.7  ok
+  nahsra__antisamy_CVE-2016-10006_1.5.3         fixed      0.3     34      8.2     0.7  ok
+  payara__Payara_CVE-2022-37422_5.2022.2        fixed      0.0      0                   skipped (vuln copy failed)
+  apache__activemq_CVE-2014-3576_5.10.1         fixed      0.0      0                   skipped (vuln copy failed)
+  wildfly__wildfly_CVE-2018-1047_11.0.0.Final   fixed      0.0      0                   skipped (vuln copy failed)
+
+== Cells the loosened 'escaped the repo' rule let through
+   (re-applying the original rule to the round logs of every cell analysed here)
+  4 of 180 cells would have been invalid under the original rule
+       4 cells: ~/.m2 dependency lookup
+    grep          1 cells; detected 0/0 vuln, fp 0/1 fixed
+    joern         1 cells; detected 0/0 vuln, fp 0/1 fixed
+    joern-guided  2 cells; detected 0/1 vuln, fp 0/1 fixed
+
+== Per task: matches / cells (vulnerable), false positives / cells (fixed)
+  nahsra__antisamy_CVE-2016-10006_1.5.3        CWE-079    0.3MB | grep 2/2 fp 0/2 | joern 2/2 fp 0/2 | joern-guided 1/2 fp 0/2 
+  xuxueli__xxl-job_CVE-2020-29204_2.2.0        CWE-079    0.5MB | grep 1/2 fp 0/2 | joern 2/2 fp 0/2 | joern-guided 2/2 fp 0/2 
+  jenkinsci__script-security-plugin_CVE-2023-2 CWE-078    0.5MB | grep 0/2 fp 0/2 | joern 0/2 fp 0/2 | joern-guided 0/2 fp 0/2 
+  jenkinsci__workflow-cps-plugin_CVE-2022-2517 CWE-078    1.0MB | grep 0/2 fp 0/2 | joern 0/2 fp 0/2 | joern-guided 0/2 fp 0/2 
+  codecentric__spring-boot-admin_CVE-2022-4616 CWE-094    1.1MB | grep 0/2 fp 0/2 | joern 1/2 fp 0/2 | joern-guided 0/2 fp 0/2 
+  SpringSource__spring-security-oauth_CVE-2018 CWE-094    2.6MB | grep 1/2 fp 0/2 | joern 0/2 fp 0/2 | joern-guided 0/2 fp 0/2 
+  ff4j__ff4j_CVE-2022-44262_1.8.13             CWE-094    2.9MB | grep 2/2 fp 0/2 | joern 2/2 fp 0/2 | joern-guided 2/2 fp 1/2 
+  xwiki__xwiki-rendering_CVE-2023-32070_14.5   CWE-079    3.1MB | grep 2/2 fp 1/2 | joern 2/2 fp 0/2 | joern-guided 2/2 fp 2/2 
+  apache__jspwiki_CVE-2019-10076_2.11.0.M3     CWE-079    3.8MB | grep 0/2 fp 0/2 | joern 0/2 fp 0/2 | joern-guided 0/2 fp 0/2 
+  apache__rocketmq_CVE-2019-17572_4.6.0        CWE-022    5.3MB | grep 2/2 fp 0/2 | joern 2/2 fp 0/2 | joern-guided 2/2 fp 0/2 
+  apache__dolphinscheduler_CVE-2022-26884_2.0. CWE-022    5.8MB | grep 2/2 fp 0/2 | joern 2/2 fp 0/2 | joern-guided 2/2 fp 0/2 
+  Graylog2__graylog2-server_CVE-2023-41044_5.1 CWE-022   16.4MB | grep 1/2 fp 0/2 | joern 1/2 fp 0/2 | joern-guided 2/2 fp 0/2 
+  asf__james-project_CVE-2022-22931_3.6.0      CWE-022   27.7MB | grep 2/2 fp 0/2 | joern 2/2 fp 0/2 | joern-guided 2/2 fp 0/2 
+  apache__nifi_CVE-2022-33140_1.16.2           CWE-078   53.8MB | grep 0/2 fp 0/2 | joern 0/2 fp 0/2 | joern-guided 1/2 fp 0/2 
+  apache__camel_CVE-2019-0194_2.21.4           CWE-022   72.9MB | grep 2/2 fp 0/2 | joern 2/2 fp 0/2 | joern-guided 2/2 fp 0/2 

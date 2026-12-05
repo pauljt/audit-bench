@@ -6,7 +6,7 @@ detection can be plotted against spend.
 
   python -m bench.run --tasks perwendel__spark_CVE-2018-9159_2.7.1 --arms grep joern
 """
-import argparse, json, os, re, subprocess, sys, time
+import argparse, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from .tasks import ROOT, load_tasks, checkout, repo_stats
@@ -14,6 +14,32 @@ from .arms import ARMS
 from .score import score_run
 
 RUNS = ROOT / "runs"
+CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
+MIN_FREE_GB = 25.0  # set by --min-free-gb
+STOP = threading.Event()  # set when the disk guard trips: no further cells start
+
+
+class DiskLow(RuntimeError):
+    pass
+
+
+def check_disk():
+    """Stop before the disk fills: a full disk mid-round truncates logs and results."""
+    free = min(shutil.disk_usage(p).free for p in (ROOT, tempfile.gettempdir(), Path.home()))
+    if free < MIN_FREE_GB * 1e9:
+        raise DiskLow(f"only {free / 1e9:.1f} GB free (minimum {MIN_FREE_GB:g} GB)")
+
+
+def remove_session_logs(session_ids):
+    """The CLI keeps a transcript (and spilled tool results) per session under
+    ~/.claude/projects/<mangled cwd>/. The round*.jsonl logs already hold everything the
+    benchmark uses, so a finished cell's transcripts are deleted. Matched by session id,
+    because the three arms of one copy share a checkout and may be running at once."""
+    for sid in session_ids:
+        for f in CLAUDE_PROJECTS.glob(f"*/{sid}.jsonl"):
+            f.unlink(missing_ok=True)
+        for d in CLAUDE_PROJECTS.glob(f"*/{sid}"):
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def clean_env():
@@ -140,22 +166,39 @@ def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout,
         cached = json.loads((out / "result.json").read_text())
         if cached.get("valid"):
             return cached  # invalid cells (rate limit, crash, no output) are re-run
+    check_disk()
     out.mkdir(parents=True, exist_ok=True)
+    for f in [*out.glob("round*.jsonl"), *out.glob("round*.stderr"), out / "result.json"]:
+        f.unlink(missing_ok=True)  # a re-run must not leave an earlier attempt's rounds behind
     repo = checkout(task, variant)
     prep = arm.prepare(repo) if arm.prepare else {}
     prompt = (ROOT / "prompts/audit.md").read_text().format(max_findings=max_findings)
     if arm.prompt_addendum:
         prompt += "\n" + arm.prompt_addendum + "\n"
     cont_tpl = (ROOT / "prompts/continue.md").read_text()
-    slices, n_cont = package_slices(repo), 0
+    slices = package_slices(repo)
     base = ["--output-format", "stream-json", "--verbose", "--model", model,
             "--tools", ",".join(arm.tools), "--strict-mcp-config", "--setting-sources", ""]
+    joern_ws = tempfile.mkdtemp(prefix="bench-joern-")  # removed in the finally below
     if arm.mcp_config:
         cfg = out / "mcp.json"
         cfg.write_text((ROOT / arm.mcp_config).read_text().replace("{repo}", str(repo))
-                       .replace("{root}", str(ROOT)).replace("{python}", sys.executable).replace("{cpg}", prep.get("cpg", "")))
+                       .replace("{root}", str(ROOT)).replace("{python}", sys.executable).replace("{cpg}", prep.get("cpg", ""))
+                       .replace("{joern_ws}", joern_ws))
         base += ["--mcp-config", str(cfg), "--allowedTools", ",".join(arm.mcp_allowed)]
 
+    sessions = set()
+    try:
+        return _rounds(task, arm, variant, seed, model, budget_usd, max_rounds, timeout,
+                       out, repo, prep, prompt, cont_tpl, slices, base, sessions)
+    finally:
+        shutil.rmtree(joern_ws, ignore_errors=True)
+        remove_session_logs(sessions)
+
+
+def _rounds(task, arm, variant, seed, model, budget_usd, max_rounds, timeout,
+            out, repo, prep, prompt, cont_tpl, slices, base, sessions):
+    n_cont = 0
     t0 = time.time()
     spent, turns, tokens, calls, chars = 0.0, 0, dict.fromkeys(TOK, 0), {}, {}
     findings, rounds, session, any_error, stop = [], [], None, False, None
@@ -164,6 +207,7 @@ def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout,
         remaining = budget_usd - spent
         if remaining < 0.15 * budget_usd or len([r for r in rounds if r["stop"] != "rate_limited"]) >= max_rounds:
             break
+        check_disk()  # raises DiskLow: the cell is left without a result.json and re-run later
         cont = cont_tpl.replace("{assignment}", assignment(slices, n_cont))
         cmd = ["claude", "-p", cont if session else prompt, *base,
                "--max-budget-usd", f"{remaining:.2f}"]
@@ -181,6 +225,8 @@ def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout,
             break
         stop = final.get("subtype")
         limited = rate_limited(final)
+        if final.get("session_id"):
+            sessions.add(final["session_id"])
         if (final.get("usage", {}).get("output_tokens") or 0) > 0 or not limited:
             session = final.get("session_id") or session  # never resume a session that did no work
         # total_cost_usd is cumulative over a resumed session (usage tokens are per call), so
@@ -246,6 +292,7 @@ def run_cell(task, arm, variant, seed, model, budget_usd, max_findings, timeout,
 
 
 def main():
+    global RUNS, MIN_FREE_GB
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", nargs="+", required=True, help="slugs, 'pilot' (bench/pilot_tasks.json) or 'all'")
     ap.add_argument("--arms", nargs="+", default=["grep"])
@@ -258,9 +305,15 @@ def main():
     ap.add_argument("--jobs", type=int, default=1, help="cells run in parallel")
     ap.add_argument("--runs-dir", default="runs", help="output directory, relative to the repo root")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per round")
+    ap.add_argument("--min-free-gb", type=float, default=MIN_FREE_GB,
+                    help="stop the run cleanly when free disk falls below this")
     a = ap.parse_args()
-    global RUNS
     RUNS = ROOT / a.runs_dir
+    MIN_FREE_GB = a.min_free_gb
+    try:
+        check_disk()
+    except DiskLow as e:
+        raise SystemExit(f"DISK GUARD: {e}. Free some space before starting the run.")
     tasks = load_tasks()
     if a.tasks == ["pilot"]:
         slugs = [t["slug"] for t in json.loads((ROOT / "bench/pilot_tasks.json").read_text())["tasks"]]
@@ -276,9 +329,19 @@ def main():
 
     def go(cell):
         slug, arm_name, variant, seed = cell
+        if STOP.is_set():
+            return
         try:
             r = run_cell(tasks[slug], ARMS[arm_name], variant, seed, a.model, a.budget_usd,
                          a.max_findings, a.timeout, a.max_rounds)
+        except DiskLow as e:
+            if not STOP.is_set():
+                print(f"\nDISK GUARD: {e}. Stopping: no new cells will start; cells already "
+                      "running stop before their next round. Free space and re-run the same "
+                      "command; unfinished cells are re-run from scratch.\n", flush=True)
+            STOP.set()
+            print(f"{arm_name:13} {variant:5} s{seed} {slug[:44]:44} STOPPED (disk guard)", flush=True)
+            return
         except Exception as e:  # e.g. graph build failed: report, keep the other cells going
             print(f"{arm_name:13} {variant:5} s{seed} {slug[:44]:44} FAILED {type(e).__name__}: "
                   f"{str(e)[:200]}", flush=True)
@@ -290,6 +353,8 @@ def main():
 
     with ThreadPoolExecutor(a.jobs) as ex:
         list(ex.map(go, cells))
+    if STOP.is_set():
+        raise SystemExit("Run stopped by the disk guard (see DISK GUARD above).")
 
 
 if __name__ == "__main__":

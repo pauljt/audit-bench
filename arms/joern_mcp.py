@@ -1,12 +1,19 @@
 """MCP server exposing one tool: run a CPGQL query against a pre-built Joern CPG.
 
-  python arms/joern_mcp.py <cpg.bin> <joern-cli-dir>
-Joern boots in the background; the first query waits for it.
+  python arms/joern_mcp.py <cpg.bin> <joern-cli-dir> [workspace-root]
+Joern boots in the background; the first query waits for it. Joern copies the graph into its
+workspace on importCpg, so every server start costs a graph-sized directory: it is made under
+workspace-root (the harness gives each cell its own and removes it when the cell ends) and
+deleted again when this server exits.
 """
-import atexit, json, os, re, signal, socket, tempfile, subprocess, sys, threading, time, urllib.request
+import atexit, json, os, re, shutil, signal, socket, tempfile, subprocess, sys, threading, time, urllib.request
 from mcp.server.fastmcp import FastMCP
 
 CPG, JOERN = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+WS_ROOT = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+if WS_ROOT:
+    os.makedirs(WS_ROOT, exist_ok=True)
+WS = tempfile.mkdtemp(prefix="joern-ws-", dir=WS_ROOT)  # out of the audited repo
 MAX_CHARS = 20000
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 mcp = FastMCP("joern")
@@ -32,7 +39,7 @@ def _boot():
     proc = subprocess.Popen([f"{JOERN}/joern", "--server", "--server-host", "127.0.0.1",
                              "--server-port", str(PORT)], stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env,
-                            cwd=tempfile.mkdtemp(prefix="joern-ws-"),  # keep Joern's workspace out of the audited repo
+                            cwd=WS,
                             start_new_session=True)  # own process group: joern is a wrapper script
     _state["pgid"] = proc.pid
     for _ in range(150):
@@ -57,6 +64,7 @@ def _cleanup(*_):
             os.killpg(_state["pgid"], signal.SIGKILL)
         except ProcessLookupError:
             pass
+    shutil.rmtree(WS, ignore_errors=True)
     os._exit(0)
 
 

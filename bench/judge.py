@@ -89,17 +89,20 @@ def main():
     ap.add_argument("--model", default="opus")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--runs", default="runs", help="runs directory, relative to the repo root")
+    ap.add_argument("--seeds", type=int, default=None, help="judge only seeds 1..N")
+    ap.add_argument("--only", default=None, help="judge only result paths containing this text")
+    ap.add_argument("--jobs", type=int, default=6, help="findings graded in parallel")
     a = ap.parse_args()
     tasks = load_tasks()
     for path in sorted((ROOT / a.runs).rglob("result.json")):
         res = json.loads(path.read_text())
-        if not res.get("valid"):
+        if not res.get("valid") or (a.seeds and res["seed"] > a.seeds) or (a.only and a.only not in str(path)):
             continue
         j = res.get("judge", {})
         if not a.force and j.get("version") == JUDGE_VERSION and "error" not in j:
             continue
         try:
-            res["judge"] = judge_result(res, tasks[res["task"]], a.model)
+            res["judge"] = judge_result(res, tasks[res["task"]], a.model, a.jobs)
         except Exception as e:  # e.g. a checkout failed: record it and keep going
             res["judge"] = {"version": JUDGE_VERSION, "error": f"{type(e).__name__}: {str(e)[:300]}"}
         if "error" not in res["judge"]:

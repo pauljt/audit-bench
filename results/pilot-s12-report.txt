@@ -1,0 +1,15 @@
+180 valid cells; 0 invalid excluded (re-run them); 0 not judged yet (python -m bench.judge)
+
+arm           variant  cells tasks  judged loc_hit findings  $/cell $1st_hit  out_tok    in_tok  turns build_s  tool calls / cell
+grep          fixed       30    15    0.03    0.40      5.4    1.59     0.45    51251   5241106   95.6     0.0  Glob=2.5 Grep=42.8 Read=28.1
+grep          vuln        30    15    0.57    0.50      6.1    1.60     0.28    53285   5147212   93.9     0.0  Glob=2.6 Grep=41.9 Read=27.3
+joern         fixed       30    15    0.00    0.30      5.5    1.51      nan    50517   4894837   88.6    50.6  Bash=0.0 Glob=2.0 Grep=39.9 Read=24.5 joern__cpgql=0.6
+joern         vuln        30    15    0.60    0.53      6.1    1.54     0.30    52675   4789738   90.1    64.7  Glob=1.8 Grep=40.4 Read=23.7 joern__cpgql=0.6
+joern-guided  fixed       30    15    0.10    0.33      6.1    1.57     0.52    51640   5123439   90.3    50.6  Glob=2.4 Grep=39.3 Read=24.9 joern__cpgql=2.9
+joern-guided  vuln        30    15    0.60    0.53      5.9    1.56     0.44    52143   4920728   87.9    64.7  Glob=2.0 Grep=36.8 Read=24.7 joern__cpgql=3.4
+
+judged   = share of cells where the judge says a finding identifies the known CVE.
+           variant=vuln: detection rate. variant=fixed: false-positive rate.
+loc_hit  = a finding names a file the maintainers patched (strict lower bound).
+$1st_hit = mean spend when the matching finding first appeared (detected cells only).
+in_tok   = input + cache write + cache read tokens.

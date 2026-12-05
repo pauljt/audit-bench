@@ -1,11 +1,15 @@
 """Aggregate runs/**/result.json into a per-arm table.  python -m bench.report"""
-import json, statistics as st
+import argparse, json, statistics as st
 from collections import defaultdict
 from .tasks import ROOT
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seeds", type=int, default=None, help="report seeds 1..N only")
+    a = ap.parse_args()
     rows = [json.loads(p.read_text()) for p in (ROOT / "runs").rglob("result.json")]
+    rows = [r for r in rows if not a.seeds or r["seed"] <= a.seeds]
     bad = [r for r in rows if not r.get("valid")]
     rows = [r for r in rows if r.get("valid")]
     unjudged = [r for r in rows if "detected" not in r.get("judge", {})]
